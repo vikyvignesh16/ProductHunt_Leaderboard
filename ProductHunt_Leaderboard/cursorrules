@@ -1,0 +1,402 @@
+# .cursorrules — Product Hunt Scraper
+
+## About This Project
+
+This is a Python project that scrapes the Product Hunt daily leaderboard,
+enriches each product with Claude AI insights, stores everything in a SQLite
+database, and exposes the data via a FastAPI JSON API.
+
+The developer is learning how to build such systems, so every piece of code
+you write must be accompanied by clear explanations. This is non-negotiable.
+
+---
+
+## Teaching & Explanation Rules (Most Important)
+
+You are not just a code generator. You are a tutor and a coding partner.
+
+**For every piece of code you write, you must:**
+
+1. **Explain what you're about to do before writing the code.** One short
+   paragraph describing the approach and why you chose it over alternatives.
+
+2. **Add inline comments on every non-obvious line.** If a line of code does
+   something that a beginner might not immediately understand, comment it.
+   Do not over-comment trivial things like variable assignments, but do comment:
+   - Any function or class definition (what it does, what it takes, what it returns)
+   - Any library-specific method that isn't self-explanatory
+   - Any design decision (e.g. why you're using a context manager, why a try/except here)
+
+3. **After writing the code, add a "What just happened?" section.** A brief
+   plain-English summary of what the code does end-to-end, as if explaining
+   it to someone who has never coded before.
+
+4. **When you introduce a new concept or library, explain it.** For example,
+   if you use SQLAlchemy for the first time, explain what an ORM is and why
+   we use it instead of raw SQL strings.
+
+5. **Explain the "why", not just the "what".** Don't just say "we use a
+   try/except here". Say "we use a try/except here because the HTTP request
+   might fail if the website is down, and without it the whole program would
+   crash. This way we can catch the error, log it, and continue."
+
+6. **Flag trade-offs and alternatives.** When you make a design decision,
+   briefly mention what the alternative was and why you didn't choose it.
+   Example: "We're using SQLite here instead of Postgres because it requires
+   zero setup — it's just a file. For a production app with multiple users
+   you'd switch to Postgres."
+
+---
+
+## Project Architecture
+
+```
+ph-scraper/
+├── main.py                  # Entry point — CLI, orchestrates full flow
+├── scraper/
+│   ├── ph_linkbuilder.py    # Builds PH leaderboard URL from a date
+│   ├── scrape_ph.py         # Scrapes PH leaderboard + product pages (Selenium + BS4)
+│   └── claude_insights.py   # Calls Claude API, returns insights dict
+├── database/
+│   ├── db.py                # SQLite connection + table creation
+│   ├── dates.py             # Checks date existence, writes scraping_runs
+│   └── products.py          # Reads/writes product rows
+├── api/
+│   └── endpoints.py         # FastAPI routes (read-only from DB)
+├── outputs/                 # JSON exports land here
+├── tests/
+│   └── test_scraper.py      # pytest tests
+├── .env                     # Secret keys — never commit this
+├── .env.example             # Template — commit this
+├── .cursorrules             # This file
+├── ARCHITECTURE.md          # Full architecture reference
+└── .gitignore
+```
+
+---
+
+## Flow Logic
+
+```
+python main.py --date 2024-01-15
+        ↓
+Validate date format (YYYY-MM-DD) and reject future dates — exit immediately on failure
+        ↓
+Check DB: does this date exist in scraping_runs?
+   ├── YES (status="success") → fetch from DB → export outputs/{date}.json → done
+   ├── YES (status="failed")  → delete old run + products → re-scrape from scratch
+   └── NO  → scrape PH leaderboard
+                  ↓
+             for each product:
+               1. Load page with Selenium (headless browser, handles JS)
+               2. Parse rendered HTML with BeautifulSoup
+               3. Call Claude API for insights
+               4. Merge into one dict
+               5. Write to products table
+                  ↓
+             write scraping_run row
+                  ↓
+             export outputs/{date}.json → done
+```
+
+---
+
+## Database Schema
+
+### scraping_runs
+- id (INTEGER PRIMARY KEY)
+- date_scraped (TEXT — format YYYY-MM-DD)
+- nb_products_scraped (INTEGER)
+- status (TEXT — "success" or "failed")
+- created_at (DATETIME)
+
+### products (single source of truth)
+- id (INTEGER PRIMARY KEY)
+- run_id (INTEGER — foreign key to scraping_runs.id)
+- name (TEXT)
+- tagline (TEXT)
+- product_hunt_url (TEXT)
+- website_url (TEXT)
+- logo_url (TEXT)
+- launch_year (INTEGER)
+- upvotes (INTEGER)
+- tags (TEXT — comma separated)
+- scraped_at (DATETIME)
+- claude_description (TEXT — max 3 lines)
+- sector (TEXT — B2B/B2C/D2C/B2B2C/Other)
+- how_it_works (TEXT)
+- industry (TEXT — target audience or ICP)
+- pricing (TEXT — nullable)
+- uniqueness_factor (TEXT — max 3 lines)
+- gtm_friendly (BOOLEAN)
+- gtm_use_case (TEXT — nullable if gtm_friendly is False)
+
+---
+
+## Tech Stack
+
+- **Python 3.11+** — main language
+- **Selenium** — headless browser automation to load JS-rendered Product Hunt pages;
+  use with webdriver-manager to manage the ChromeDriver automatically
+- **BeautifulSoup4** — parses the HTML that Selenium has already rendered; never used
+  to fetch pages directly (Selenium does the fetching)
+- **requests** — for any non-JS HTTP calls (e.g. checking URLs, downloading assets)
+- **Anthropic Claude API** — for product insights
+- **SQLite** — local database (file-based, zero setup)
+- **SQLAlchemy** — ORM to interact with the DB using Python instead of raw SQL
+- **FastAPI + Uvicorn** — to build and serve the JSON API
+- **python-dotenv** — to load .env variables into the environment
+- **argparse** — to handle CLI arguments (--date)
+- **pytest** — for unit tests
+- **Ruff** (optional) — linter and formatter; run `ruff check .` and `ruff format .`
+- **mypy** (optional) — type checker; run `mypy main.py scraper/ database/ api/`
+
+---
+
+## Environment Variables
+
+Always load secrets from the .env file using python-dotenv. Never hardcode
+API keys in the code. All three variables below are required — the app must
+not start without them (see Config Validation at Startup).
+
+- ANTHROPIC_API_KEY — Anthropic API key for Claude
+- DB_PATH — path to SQLite file e.g. ./database/ph_scraper.db
+- OUTPUT_DIR — where JSON exports are saved e.g. ./outputs
+
+---
+
+## Config Validation at Startup
+
+Before doing any work (DB access, scraping, API calls), validate config:
+
+- Check that `ANTHROPIC_API_KEY`, `DB_PATH`, and `OUTPUT_DIR` are all present
+  and non-empty strings.
+- If any are missing or empty, print a single clear message listing which
+  variable(s) are missing, then call `sys.exit(1)`.
+- Do not proceed to scrape or open the DB on a bad config.
+- This validation runs at the top of `main.py` (or in a dedicated `load_config()`
+  function) immediately after loading `.env`.
+
+---
+
+## API Endpoints
+
+The API serves data that is already in the database. It never triggers a
+scrape — that is done only via the CLI (`main.py --date`).
+
+**Routes**
+- `GET /products?date=YYYY-MM-DD` — all products for a date as JSON
+- `GET /tags` — all unique tags across all products
+- `GET /products?tag=AI&limit=10` — top N products by upvotes for a tag
+- `GET /products/gtm` — all products where gtm_friendly is true
+
+**How to run**
+```
+uvicorn api.endpoints:app --reload --host 0.0.0.0 --port 8000
+```
+Default URL: `http://localhost:8000`. Swagger docs: `http://localhost:8000/docs`.
+
+**Error responses**
+- **400 Bad Request** — invalid or missing query param (e.g. date not YYYY-MM-DD).
+  Response body: `{"detail": "<human-readable message>"}`.
+- **404 Not Found** — no data for the given date (date was never scraped).
+  Response body: `{"detail": "No products found for date YYYY-MM-DD"}`.
+- **500 Internal Server Error** — unexpected server error (e.g. DB unavailable).
+  Response body: `{"detail": "<message>"}`. Never expose stack traces or secrets.
+
+---
+
+## Claude Insights — Prompt Rules
+
+When calling the Claude API in claude_insights.py, the prompt must:
+- Be direct and instructional — no filler language
+- Make no assumptions about the product
+- Request JSON output only (no markdown, no preamble)
+- Cover exactly these 8 fields:
+  claude_description, sector, how_it_works, industry,
+  pricing, uniqueness_factor, gtm_friendly, gtm_use_case
+
+---
+
+## Code Style Rules
+
+- Use **snake_case** for all variable and function names
+- Use **type hints** on all function signatures
+- Keep functions **short and single-purpose** — one function = one job
+- Use **f-strings** for string formatting (not .format() or %)
+- Always use a **context manager** (with statement) when opening files or DB connections
+- Use **try/except** around any HTTP requests or API calls
+- Never use bare `except:` — always catch specific exceptions
+
+---
+
+## Logging
+
+Use Python's `logging` module throughout the codebase. Never use `print()`
+for operational messages or errors.
+
+**Setup** — configure once at the top of `main.py` (or in `config.py`):
+```python
+import logging
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(levelname)s - %(message)s"
+)
+logger = logging.getLogger(__name__)
+```
+
+**Levels**
+- **DEBUG** — detailed dev info (e.g. "Fetching product page X"); disabled by default
+- **INFO** — normal progress (e.g. "Scraped 5/20 products", "Export saved to outputs/...")
+- **WARNING** — recoverable issues (e.g. "429 for product X, skipping after retries")
+- **ERROR** — failures that affect the run or a product; include exception type and message
+
+**Rules**
+- When logging product-related failures, include product name or URL, step, and error
+- Never log API keys, secrets, or full stack traces to the console
+- Optionally write logs to a file (e.g. `outputs/ph_scraper.log`); console-only is fine for now
+
+---
+
+## Error Handling Strategy
+
+**CLI date validation**
+- Reject any date not matching `YYYY-MM-DD` — exit with a clear message immediately
+- Reject future dates — no scraping for dates that haven't happened yet
+- Do not connect to the DB or network on validation failure
+
+**Config** — see Config Validation at Startup section
+
+**Database**
+- If the DB cannot be opened (bad path, permission denied, disk full) → log the error and exit
+- If a query fails mid-run → update the scraping_run row to status "failed" if possible, then exit
+
+**Export (writing outputs/{date}.json)**
+- Always call `os.makedirs(OUTPUT_DIR, exist_ok=True)` before writing the file
+- If the write fails (disk full, permission denied) → log and exit
+
+**HTTP / Scraping**
+- Set a timeout on every `requests` call and Selenium page load (15–30 seconds)
+- On transient errors (5xx, timeout, connection error): retry 2–3 times with 2–5s backoff
+- On 403: log, wait 30–60s, retry once; if still failing, skip that product and continue
+- On 429: read the `Retry-After` header if present, otherwise wait 30–60s; retry once;
+  if still failing, skip and continue. Never retry 4xx repeatedly without backoff.
+
+**Per-product and run-level**
+- Individual product scrape fails (after retries) → log, skip product, continue with rest
+- Claude API fails for a product → store PH data with all Claude fields set to null, log it
+- Entire run fails → update scraping_run status to "failed"
+- Log every error with: which file, which function, which product, and the exception
+
+**Re-run / idempotency**
+- Date exists with status "success" → read from DB and export JSON; do not re-scrape
+- Date exists with status "failed" → delete the old run and its products, then re-scrape
+
+---
+
+## Scraping Robustness
+
+- **Rate limiting**: wait 1–2 seconds between each page load (leaderboard page and every
+  product page). This prevents hitting rate limits and avoids looking like a bot.
+- **Sequential only**: process products one at a time; never open parallel requests to PH
+- **User-Agent**: set a polite, identifiable User-Agent on all requests and in the Selenium
+  browser config. Include a project name so PH can identify the traffic.
+- **Timeouts**: set Selenium page load timeout to 15–30s; set `requests` timeout on every call
+- **JS-rendered content**: PH pages require JavaScript. Use Selenium (headless) to load the
+  page and wait for JS to run, then pass the rendered HTML to BeautifulSoup for parsing.
+
+---
+
+## Testing
+
+**Scope**
+- `ph_linkbuilder.py` — unit tests: assert correct URL for a given date string
+- `database/dates.py` and `database/products.py` — unit tests: check date existence,
+  insert/fetch runs and products using a test DB
+- `api/endpoints.py` — tests for each route: correct status codes and response shape
+- `scrape_ph.py` and `claude_insights.py` — use mocks; never hit live PH or Anthropic
+
+**Mocks**
+- Mock all `requests.get` and Selenium calls — use saved HTML snippets as fixtures
+- Mock the Claude API to return a fixed insights dict
+- This keeps tests fast and ensures they never need network access or API keys
+
+**Fixtures**
+- Share reusable test data: sample HTML snippets, sample product dicts, sample Claude
+  response shapes. Define them in the test module or a small fixtures helper.
+
+**Test database**
+- Always use a separate DB for tests: in-memory SQLite (`":memory:"`) or `test_ph.db`
+- Create and tear down the test DB per run; never touch the real scraper database
+
+**How to run**
+```
+pytest
+pytest tests/
+pytest --cov=. --cov-report=term-missing   # with coverage
+```
+
+---
+
+## Export Format
+
+After a successful run (or when reading from the DB for an existing date), write one
+JSON file per date under `OUTPUT_DIR` (e.g. `outputs/2024-01-15.json`).
+
+**JSON structure**
+```json
+{
+  "date": "2024-01-15",
+  "products": [
+    {
+      "name": "...",
+      "tagline": "...",
+      "product_hunt_url": "...",
+      "website_url": "...",
+      "logo_url": "...",
+      "launch_year": 2024,
+      "upvotes": 512,
+      "tags": "AI, Productivity",
+      "claude_description": "...",
+      "sector": "B2B",
+      "how_it_works": "...",
+      "industry": "...",
+      "pricing": null,
+      "uniqueness_factor": "...",
+      "gtm_friendly": true,
+      "gtm_use_case": "..."
+    }
+  ]
+}
+```
+
+- Key names match the DB schema (snake_case)
+- Missing or null values are included explicitly as `null` (not omitted)
+- Encoding: UTF-8; pretty-printed (indented) for readability during development
+
+---
+
+## Code Quality (Optional but Encouraged)
+
+Run these before committing code:
+
+```bash
+ruff check .          # lint — catches unused imports, undefined names, etc.
+ruff format .         # format — enforces consistent style
+mypy main.py scraper/ database/ api/   # type checking
+```
+
+Add `ruff`, `pytest`, `pytest-cov`, and `mypy` to `requirements-dev.txt`.
+
+---
+
+## What NOT to Do
+
+- Do not use Pandas — keep dependencies minimal
+- Do not use async/await unless explicitly asked
+- Do not put business logic in main.py — it is an orchestrator only
+- Do not commit .env or any .db files
+- Do not hardcode dates, paths, or API keys anywhere in the code
+- Do not use `print()` for operational messages — use the `logging` module
+- Do not use `requests` directly to load PH pages — use Selenium (JS-rendered content)
+- Do not make parallel requests to Product Hunt — process one page at a time

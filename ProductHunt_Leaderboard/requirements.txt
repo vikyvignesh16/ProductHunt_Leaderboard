@@ -1,0 +1,29 @@
+# Runtime dependencies for the Product Hunt Scraper
+# Install with: pip install -r requirements.txt
+
+# HTTP requests (non-JS pages, downloading assets)
+requests>=2.31,<3
+
+# HTML parsing — used after Selenium has loaded the page
+beautifulsoup4>=4.12,<5
+
+# Headless browser automation — required for JS-rendered Product Hunt pages
+selenium>=4.18,<5
+
+# Automatically downloads and manages the correct ChromeDriver version
+webdriver-manager>=4.0,<5
+
+# Anthropic Claude API client
+anthropic>=0.25,<1
+
+# ORM for SQLite — lets us interact with the DB using Python instead of raw SQL
+sqlalchemy>=2.0,<3
+
+# API framework
+fastapi>=0.110,<1
+
+# ASGI server to run the FastAPI app
+uvicorn>=0.29,<1
+
+# Loads .env file variables into the environment at runtime
+python-dotenv>=1.0,<2
